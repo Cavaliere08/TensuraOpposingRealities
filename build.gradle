@@ -1,0 +1,201 @@
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+    id 'net.neoforged.moddev' version '2.0.143'
+    id 'idea'
+}
+
+version = mod_version
+group = mod_group_id
+
+base {
+    archivesName = mod_id
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+sourceSets.main.resources {
+    srcDir 'src/generated/resources'
+    exclude '**/*.bbmodel'
+    exclude 'src/generated/**/.cache'
+}
+
+repositories {
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = 'Modrinth'
+                url = 'https://api.modrinth.com/maven'
+            }
+        }
+        filter {
+            includeGroup 'maven.modrinth'
+        }
+    }
+}
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    runs {
+        client {
+            client()
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        server {
+            server()
+            programArgument '--nogui'
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        gameTestServer {
+            type = 'gameTestServer'
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        data {
+            data()
+            programArguments.addAll(
+                '--mod', project.mod_id,
+                '--all',
+                '--output', file('src/generated/resources/').getAbsolutePath(),
+                '--existing', file('src/main/resources/').getAbsolutePath()
+            )
+        }
+
+        configureEach {
+            systemProperty 'forge.logging.markers', 'REGISTRIES'
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet sourceSets.main
+        }
+    }
+}
+
+dependencies {
+    // Minecraft + NeoForge are supplied by ModDevGradle.
+
+    // Tensura: Reincarnated 2.0.1.1, NeoForge 1.21.1.
+    // This is the current Modrinth Maven artifact for the NeoForge release.
+    implementation "maven.modrinth:Br0kXPwc:uw05A7u2"
+
+    // ManasCore 4.0.0.2, NeoForge 1.21.1.
+    implementation "maven.modrinth:wRRSWpd1:yhLQMaxS"
+    implementation files(
+            "$buildDir/manascore-modules/manascore-config-neoforge-4.0.0.2.jar",
+            "$buildDir/manascore-modules/manascore-race-neoforge-4.0.0.2.jar",
+            "$buildDir/manascore-modules/manascore-skill-neoforge-4.0.0.2.jar",
+            "$buildDir/manascore-modules/manascore-storage-neoforge-4.0.0.2.jar"
+    )
+
+    // Libraries used by the current 1.21.1 ecosystem.
+    implementation "maven.modrinth:lhGA9TYQ:1IiqEQGl" // Architectury API 13.0.11+neoforge
+    implementation "maven.modrinth:8BmcQJ2H:tPkJmim6" // GeckoLib 4.9.2
+    implementation "maven.modrinth:kkmrDlKT:ezckEUzI" // TerraBlender 4.1.0.7
+    implementation "maven.modrinth:PuyPazRT:l03PsHOz"
+}
+
+def manasCoreJar = configurations.compileClasspath.find {
+    it.name == "wRRSWpd1-yhLQMaxS.jar"
+}
+
+def manasCoreModules = [
+        "manascore-config-neoforge-4.0.0.2.jar",
+        "manascore-race-neoforge-4.0.0.2.jar",
+        "manascore-skill-neoforge-4.0.0.2.jar",
+        "manascore-storage-neoforge-4.0.0.2.jar"
+]
+
+def manasCoreModulesDir = layout.buildDirectory.dir("manascore-modules")
+
+tasks.register("extractManasCoreModules") {
+    inputs.file(manasCoreJar)
+    outputs.dir(manasCoreModulesDir)
+
+    doLast {
+        def outputDir = manasCoreModulesDir.get().asFile
+        outputDir.mkdirs()
+
+        def outerJar = new java.util.zip.ZipFile(manasCoreJar)
+
+        try {
+            manasCoreModules.each { moduleName ->
+                def entry = outerJar.getEntry("META-INF/jars/${moduleName}")
+
+                if (entry == null) {
+                    throw new GradleException(
+                            "Could not find ${moduleName} inside ManasCore."
+                    )
+                }
+
+                def outputFile = new File(outputDir, moduleName)
+
+                outerJar.getInputStream(entry).withCloseable { input ->
+                    outputFile.withOutputStream { output ->
+                        output << input
+                    }
+                }
+            }
+        } finally {
+            outerJar.close()
+        }
+    }
+}
+
+tasks.named("compileJava") {
+    dependsOn "extractManasCoreModules"
+}
+
+var generateModMetadata = tasks.register('generateModMetadata', ProcessResources) {
+    var replaceProperties = [
+        minecraft_version       : minecraft_version,
+        minecraft_version_range : minecraft_version_range,
+        neo_version             : neo_version,
+        loader_version_range    : loader_version_range,
+        mod_id                  : mod_id,
+        mod_name                : mod_name,
+        mod_license             : mod_license,
+        mod_version             : mod_version
+    ]
+
+    inputs.properties replaceProperties
+    from 'src/main/templates'
+    into 'build/generated/sources/modMetadata'
+    expand replaceProperties
+}
+
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+idea {
+    module {
+        downloadSources = true
+        downloadJavadoc = true
+    }
+}
+
+publishing {
+    publications {
+        register('mavenJava', MavenPublication) {
+            from components.java
+        }
+    }
+    repositories {
+        maven {
+            url = "file://${project.projectDir}/repo"
+        }
+    }
+}
